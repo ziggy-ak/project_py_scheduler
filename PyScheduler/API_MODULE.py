@@ -227,6 +227,7 @@ class SimulationAPI(ISimulationAPI):
         """
         self._runner_factory = runner_factory
 
+
     def run(self, spec: SimulationSpec) -> SimulationResult:
         """Запуск симуляции."""
         errors = self.validate(spec)
@@ -256,6 +257,7 @@ class SimulationAPI(ISimulationAPI):
             detailed_csv_path=detailed_csv_path,
         )
 
+
     def validate(self, spec: SimulationSpec) -> List[str]:
         """Проверка совместимости параметров (логическая валидация)."""
         errors: List[str] = []
@@ -274,17 +276,34 @@ class SimulationAPI(ISimulationAPI):
 
         return errors
 
+    
+    def get_default_spec(self) -> SimulationSpec:
+        """Возвращает эталонный конфиг для справки и CI."""
+        return SimulationSpec(
+            duration=1000,
+            seed=42,
+            scenario="simple",
+            ues=UEConfig(count=5, ue_class="pedestrian"),
+            traffic=TrafficConfig(model_type="Poisson", packet_rate=1000),
+            scheduler=SchedulerConfig(algorithm="RoundRobin")
+        )
+
+    
     def list_scenarios(self) -> List[str]:
         return self._runner_factory().list_scenarios()
+
 
     def list_algorithms(self) -> List[str]:
         return self._runner_factory().list_algorithms()
 
+
     def list_channel_models(self) -> List[str]:
         return self._runner_factory().list_channel_models()
 
+
     def list_traffic_models(self) -> List[str]:
         return self._runner_factory().list_traffic_models()
+
 
     def list_mobility_models(self) -> List[str]:
         return self._runner_factory().list_mobility_models()
