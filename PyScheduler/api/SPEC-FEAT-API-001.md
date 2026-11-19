@@ -1,428 +1,251 @@
 # SPEC-FEAT-API-001 — API-модуль: контракт и интерфейсы
 
-> Ответственный: Александр К. (ziggy-ak (GitHub))
-> Статус: черновик (техническое проектирование)
-> Обновлено: `25-10-2025`
-> Связано: планёрка (17.10.2026), планёрка (24.10.2026)
+**Ответственный:** Александр К. (ziggy-ak)
+**Статус:** Актуально (архитектура v2)
+**Обновлено:** 08-11-2026
+**Связано:** планёрки (24.10, 29.10), Code Review (07.11)
 
-## 1. Назначение
+---
 
-API-модуль — прослойка между ядром симулятора и внешними интерфейсами
-(CLI, FastAPI, скрипты). Принимает `SimulationSpec`, запускает ядро
-через `SimulationManager`, возвращает `SimulationResult`.
+## 1. Назначение и архитектурная цепочка
 
-**Ключевое требование (курс команды):** API работает через
-**ABC-интерфейсы**, а не через конкретные классы. API сам предоставляет
-интерфейс для CLI и требует интерфейс от `SimulationManager`.
+API-модуль — прослойка между внешними интерфейсами (CLI, FastAPI) и ядром симулятора. Он принимает `SimulationSpec`, валидирует его, передает в `SimulationRunner` и возвращает `SimulationResult`.
 
-**Архитектурная цепочка:**
+**Ключевое требование (архитектура v2):**
+API не занимается созданием объектов ядра. Сборка сценария вынесена в `SimulationRunner`. `SimulationManager` остается оркестратором TTI-цикла.
 
+### Целевая цепочка вызовов
 ```mermaid
 flowchart TB
-    CLI["CLI (Ника)"]
-    API["API-модуль<br/>(Александр К.)"]
-    SM["SimulationManager<br/>(Александр К. + Стаценко А.О.)"]
-    CORE["Остальные модули ядра:<br/>BS, UE, Scheduler, RES_GRID,<br/>Channel, Traffic, Mobility"]
+    CLI["CLI (Ника) / Web"]
+    API["SimulationAPI<br/>(ISimulationAPI)"]
+    Runner["SimulationRunner<br/>(ISimulationRunner)"]
+    SM["SimulationManager<br/>(ISimulationManager)"]
+    CORE["Ядро (BS, UE, Scheduler, Grid, Stats)"]
 
-    CLI -->|"spec"| API
-    API -->|"configure / start / stats"| SM
-    SM -->|"создаёт и настраивает"| CORE
+    CLI -->|"SimulationSpec"| API
+    API -->|"runner.run(spec)"| Runner
+    Runner -->|"создает объекты и передает их"| SM
+    Runner -->|"напрямую импортирует для сборки"| CORE
+    SM -->|"крутит TTI (вызывает методы)"| CORE
+    API -.->|"читает CSV"| CORE
 ```
 
-**Следствие:** API импортирует **только `SIMULATION_MANAGER`**. Ни
-`BS_MODULE`, ни `UE_MODULE`, ни `SCHEDULER`, ни `RES_GRID` — не
-импортирует. Сборкой ядра занимается `SimulationManager`.
+---
 
-## 2. Архитектура
+## 2. Архитектура и разделение ответственности
 
-### 2.1. AS-IS (как сейчас)
+### 2.1. AS-IS (Проблемы текущего `dev`)
+1. **God Object в `SimulationManager`:** Сам создает `RES_GRID`, `Scheduler`, буферы и крутит TTI.
+2. **Жесткая связка (Coupling):** API вынужден знать, как инстанцировать `SimulationManager`.
+3. **Отсутствие сценариев:** `SimulationSpec` не описывает трафик и mobility, API не может заменить `TEST_MODULES`.
 
-```mermaid
-flowchart LR
-    USER["Пользователь"] -->|"правит код"| TM["TEST_MODULES.py"]
-    TM -->|"13 шагов вручную"| CORE["Ядро:<br/>SimulationManager,<br/>BaseStation,<br/>UECollection,<br/>Scheduler"]
-    CORE -->|"CSV + JFI"| TM
-```
+### 2.2. TO-BE (Новая архитектура)
+1. **`SimulationAPI`** — только валидация и парсинг результатов. Не знает про ядро. Получает `runner_factory` через DI.
+2. **`SimulationRunner`** — **Composition Root**. Принимает конфиг, создает BS, UE, Grid, Scheduler, настраивает модели (Traffic, Mobility). Собирает `SimulationManager`.
+3. **`SimulationManager`** — **Оркестратор**. Получает готовые объекты. Его задача — цикл `for tti in range(...)` и вызов методов в правильном порядке.
+4. **Интерфейсы (Protocol)**: API и Runner не заставляют владельцев ядра (Тимура, Андрея) наследоваться от ABC. Используется `typing.Protocol` (Consumer-Driven Contracts).
 
-Проблемы: параметры захардкожены, CLI не может вызвать, FastAPI не
-может обернуть, рефакторинг ядра ломает `TEST_MODULES`.
+---
 
-### 2.2. TO-BE (как будет)
+## 3. Публичные интерфейсы (Зона API)
 
-```mermaid
-flowchart TB
-    subgraph CLIENTS["Внешние интерфейсы"]
-        CLI["CLI (Ника)"]
-        WEB["FastAPI (позже)"]
-    end
-
-    subgraph API["API_MODULE.py"]
-        direction TB
-        IFACE["ISimulationAPI<br/>(ABC)"]
-        IMPL["SimulationAPI<br/>(bootstrap)"]
-    end
-
-    subgraph SM["SimulationManager"]
-        direction TB
-        ISM["ISimulationManager<br/>(ABC)"]
-        IMPL_SM["SimulationManager<br/>configure / start_simulation"]
-    end
-
-    subgraph CORE["Остальные модули ядра"]
-        direction LR
-        BS["BaseStation"]
-        UE["UECollection"]
-        SCH["Scheduler"]
-        GRID["RES_GRID"]
-        CH["Channel"]
-        TR["Traffic"]
-        MOB["Mobility"]
-    end
-
-    CLI -->|"spec"| IFACE
-    WEB -->|"spec"| IFACE
-    IFACE -.->|"реализует"| IMPL
-    IMPL -->|"configure(**spec)"| ISM
-    ISM -.->|"реализует"| IMPL_SM
-    IMPL_SM -->|"создаёт и настраивает"| BS
-    IMPL_SM -->|"создаёт и настраивает"| UE
-    IMPL_SM -->|"настраивает"| SCH
-    IMPL_SM -->|"настраивает"| GRID
-    IMPL_SM -->|"настраивает"| CH
-    IMPL_SM -->|"настраивает"| TR
-    IMPL_SM -->|"настраивает"| MOB
-```
-
-### 2.3. Поток выполнения
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant CLI as CLI (Ника)
-    participant IFACE as ISimulationAPI
-    participant IMPL as SimulationAPI
-    participant ISM as ISimulationManager
-    participant SM as SimulationManager
-    participant CORE as Модули ядра
-
-    CLI->>IFACE: api.run(spec)
-    IFACE->>IMPL: (делегирует)
-    IMPL->>IMPL: spec_as_dict = asdict(spec)
-    IMPL->>ISM: configure(**spec_as_dict)
-    ISM->>SM: (делегирует)
-    SM->>CORE: BaseStation(...)
-    SM->>CORE: UECollection(...)
-    SM->>CORE: REG_USERS_TO_BS(bs)
-    SM->>CORE: настройка scheduler / stats / traffic
-    IMPL->>ISM: start_simulation()
-    ISM->>SM: start_simulation()
-    SM->>CORE: TTI-цикл
-    CORE-->>SM: (завершено)
-    IMPL->>ISM: get_longterm_fairness()
-    IMPL->>ISM: get_stats()
-    IMPL-->>IFACE: SimulationResult
-    IFACE-->>CLI: SimulationResult
-```
-
-## 3. Интерфейс API (что видит CLI)
-
-`ISimulationAPI` — **единственный интерфейс, который создаёт API**.
-Публичный контракт для CLI и FastAPI. Код приводится целиком, потому
-что это зона автора.
+### 3.1. `ISimulationAPI` (ABC)
+Единственный контракт, который видит CLI.
+*Важно: ABC здесь — это контракт, а не промежуточный актор. Вызовы поступают напрямую объекту.*
 
 ```python
 from abc import ABC, abstractmethod
 from typing import List
 
 class ISimulationAPI(ABC):
-    """Интерфейс API-модуля. Через него работают CLI, FastAPI, скрипты."""
-
     @abstractmethod
     def run(self, spec: SimulationSpec) -> SimulationResult: ...
-
+    
     @abstractmethod
     def validate(self, spec: SimulationSpec) -> List[str]: ...
-
+    
+    @abstractmethod
+    def list_scenarios(self) -> List[str]: ...
+    
     @abstractmethod
     def list_algorithms(self) -> List[str]: ...
-
+    
     @abstractmethod
     def list_channel_models(self) -> List[str]: ...
-
+    
     @abstractmethod
     def list_traffic_models(self) -> List[str]: ...
-
+    
     @abstractmethod
     def list_mobility_models(self) -> List[str]: ...
 ```
 
-**Реализация:** `SimulationAPI(ISimulationAPI)` в `API_MODULE.py`.
-**CLI импортирует `ISimulationAPI`, а не `SimulationAPI`** — чтобы
-подменить реализацию (mock для тестов) без правки CLI.
-
-## 4. Требования к интерфейсу `SIMULATION_MANAGER`
-
-API работает с ядром **только через `ISimulationManager`**. 
-
-**Если интерфейса нет — блокер.** API не может быть реализован
-согласно курсу.
-
-### 4.1. `ISimulationManager` — требования
-
-| Метод | Принимает | Возвращает | Зачем API |
-|---|---|---|---|
-| `configure` | `**config` (dict из `asdict(SimulationSpec)`) | `None` | Собрать ядро по конфигу |
-| `start_simulation` | — | `None` | Запустить TTI-цикл |
-| `get_longterm_fairness` | — | `Optional[float]` | JFI для результата |
-| `get_stats` | — | `Dict` | Метрики для `SimulationResult` |
-
-**Что должен делать `configure(**config)`:**
-
-1. Создать `BaseStation` из `config["bs"]`.
-2. Создать `UECollection` из `config["ues"]`.
-3. Связать UE с BS (`REG_USERS_TO_BS`).
-4. Создать внутренний `SimulationManager`, передать BS и UE.
-5. Настроить планировщик (`config["scheduler"]`).
-6. Настроить трафик для каждого UE.
-7. Настроить интервалы (`update_interval`, `mobility_interval`,
-   `channel_interval`).
-8. Настроить статистику (`config["stats"]`).
-
-**Почему `**config` (dict), а не `SimulationSpec`:** API разворачивает
-`SimulationSpec` через `dataclasses.asdict()` и передаёт. Так
-`SIMULATION_MANAGER` **не импортирует** `SimulationSpec` из
-`API_MODULE` — обратной зависимости нет. Если в будущем решим вынести
-`SimulationSpec` в общий модуль (`CONFIGS.py`) — можно будет передавать
-напрямую.
-
-**Черновик сигнатуры **
-
-```python
-class ISimulationManager(ABC):
-    @abstractmethod
-    def configure(self, **config) -> None: ...
-    @abstractmethod
-    def start_simulation(self) -> None: ...
-    @abstractmethod
-    def get_longterm_fairness(self) -> Optional[float]: ...
-    @abstractmethod
-    def get_stats(self) -> Dict: ...
-```
-
-### 4.2. Требования к интерфейсам нижележащих модулей
-
-`SimulationManager` тоже должен работать с модулями ядра **через
-интерфейсы**, не только API. Иначе цепочка независимости рвётся: API
-зависит от `ISimulationManager`, а `SimulationManager` — от конкретных
-`BaseStation`, `UECollection`, `Scheduler`.
-
-| Модуль | Интерфейс | Владелец | Зачем |
-|---|---|---|---|
-| `BS_MODULE` | `IBaseStation` | - | Создание BS, `REG_UE` |
-| `UE_MODULE` | `IUECollection`, `IUserEquipment` |- | Создание UE, регистрация |
-| `SCHEDULER` | `IScheduler` | - | Настройка планировщика |
-| `RES_GRID` | `IResourceGrid` | - | Ресурсная сетка |
-| `TRAFFIC_MODEL` | `IPacket` | - | Типизация пакетов |
-| `MOBILITY_MODEL` | `IMapBorders` | - | Границы карты |
-
-**Статус:** ни один из этих интерфейсов пока не создан. 
-
-## 5. Сводная таблица интерфейсов
-
-| Интерфейс | Модуль-владелец | Владелец | Статус | Неделя |
-|---|---|---|---|---|
-| `ISimulationAPI` | `API_MODULE` | Александр К. | не создан | 8 |
-| `ISimulationManager` | `SIMULATION_MANAGER` | Александр К. + Стаценко | не создан | 8–9 |
-| `IBaseStation` | `BS_MODULE` | - | не создан | 9 |
-| `IUECollection` | `UE_MODULE` | - | не создан | 9 |
-| `IUserEquipment` | `UE_MODULE` | - | не создан | 9 |
-| `IScheduler` | `SCHEDULER` | - | базовый класс есть | 9 |
-| `IResourceGrid` | `RES_GRID` | - | не создан | 9–10 |
-| `IPacket` | `TRAFFIC_MODEL` | - | не создан | 9–10 |
-| `IMapBorders` | `MOBILITY_MODEL` | - | не создан | 9–10 |
-
-## 6. Конфиги (вход)
-
-### 6.1. `SimulationSpec`
-
-```python
-@dataclass(slots=True)
-class SimulationSpec:
-    duration: int = 5000
-    update_interval: int = 1
-    mobility_interval: int = 500
-    channel_interval: int = 1
-    seed: Optional[int] = None
-    verbose: bool = False
-
-    bs: BSConfig = field(default_factory=BSConfig)
-    ues: UEConfig = field(default_factory=UEConfig)
-    scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
-    stats: StatsConfig = field(default_factory=StatsConfig)
-
-    def __post_init__(self):
-        if self.duration <= 0:
-            raise ValueError(f"duration must be > 0, got {self.duration}")
-```
-
-### 6.2. Вложенные конфиги
-
-| Конфиг | Поля |
-|---|---|
-| `BSConfig` | `x`, `y`, `height`, `frequency_GHz`, `bandwidth`, `ch_model_type`, `use_simple_buffer`, `enable_tdl` |
-| `UEConfig` | `count`, `ue_class`, `x_min`, `x_max`, `y_min`, `y_max` |
-| `SchedulerConfig` | `algorithm`, `max_dl_ue_tti`, `pcfich`, `max_dl_cce_allowance`, `window_size`, `enable_window` |
-| `StatsConfig` | `enabled`, `collect_interval`, `scheduler_level`, `amc_level`, `pdcch_level`, `file_prefix` |
-
-### 6.3. Валидация
-
-На неделе 8 — только для `SimulationSpec` и `UEConfig`:
-- `duration > 0`, интервалы `> 0`;
-- `ues.count > 0`;
-- `ue_class` — одно из `{random, pedestrian, cyclist, car}`;
-- `x_min < x_max`, `y_min < y_max`.
-
-Валидация `BSConfig`, `SchedulerConfig`, `StatsConfig` — неделя 9, когда
-начнётся реальная сборка конфига из CLI-флагов.
-
-## 7. Результат (выход)
-
-```python
-@dataclass(slots=True)
-class SimulationResult:
-    duration_tti: int
-    algorithm: str
-    num_ues: int
-    jain_fairness: Optional[float]
-    avg_cell_throughput_kbps: float
-    avg_spectral_efficiency: float
-    avg_prb_utilization_pct: float
-    csv_path: Optional[str]
-    detailed_csv_path: Optional[str]
-
-    def to_files(self) -> Dict[str, Optional[str]]: ...
-    def to_json(self) -> Dict[str, Any]: ...
-```
-
-`to_files()` — для CLI (пути к CSV). `to_json()` — для FastAPI.
-
-## 8. Структура файла `API_MODULE.py`
-
-Один файл, шесть секций.
-
-### Секция 0: Импорты
+### 3.2. `ISimulationRunner` (ABC)
+Контракт для API. Скрывает всю «грязную работу» по сборке.
 
 ```python
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field, asdict
-from typing import Optional, List, Dict, Any
+from typing import List
 
-from SIMULATION_MANAGER import ISimulationManager, SimulationManager
+class ISimulationRunner(ABC):
+    @abstractmethod
+    def run(self, spec: SimulationSpec) -> str:
+        """Собирает сценарий, запускает SM, возвращает file_prefix."""
+        ...
+        
+    @abstractmethod
+    def list_algorithms(self) -> List[str]: ...
+    # (остальные list_* методы по аналогии)
 ```
 
-**Только `SIMULATION_MANAGER`.** Больше ничего из ядра.
+### 3.3. Dependency Injection в `SimulationAPI`
+API не создает Runner жестко, а принимает фабрику.
 
-### Секция 1: Конфиги
+```python
+class SimulationAPI(ISimulationAPI):
+    def __init__(self, runner_factory: Callable[[], ISimulationRunner]):
+        self._runner_factory = runner_factory
 
-`SimulationSpec`, `BSConfig`, `UEConfig`, `SchedulerConfig`,
-`StatsConfig`. Валидация в `__post_init__`.
+    def run(self, spec: SimulationSpec) -> SimulationResult:
+        errors = self.validate(spec)
+        if errors:
+            raise ValueError(f"Ошибка валидации конфига: {errors}")
+            
+        runner = self._runner_factory()
+        file_prefix = runner.run(spec)
+        
+        # Дальше API парсит файлы и собирает SimulationResult
+        ...
+```
+*Bootstrap (создание `SimulationAPI(runner_factory=SimulationRunner)`) происходит во внешней точке сборки (в CLI ).*
 
-### Секция 2: Результат
+---
 
-`SimulationResult` с `to_files()` и `to_json()`.
+## 4. Требования к интеграции (Контракты сборки)
 
-### Секция 3: `ISimulationAPI` (ABC)
+Для работы `SimulationRunner` требуется точечное согласование с владельцами модулей (без переписывания их кода на ABC).
 
-Публичный контракт для CLI и FastAPI. Код — раздел 3.
+### 4.1. Взаимодействие с `SimulationManager` (Зона Саши)
+`SimulationManager` должен перестать быть фабрикой и стать чистым оркестратором.
+*   **Что нужно:** Метод для передачи готового `RES_GRID` (например, `set_lte_grid()`). Удаление создания `Scheduler` и `RES_GRID` из `start_simulation()`. Возможность передать готовый `StatsManager`.
+*   **Что есть:** Сеттеры `set_base_station()`, `set_ue_collection()`, `set_scheduler()`, `set_sim_duration()`.
 
-### Секция 4: `SimulationAPI(ISimulationAPI)`
+### 4.2. Взаимодействие с `SCHEDULER` (Зона Тимура)
+*   **Что нужно:** Исправить баг в `available_algorithms()`, чтобы он возвращал имена, которые реально создает фабрика `create()` (включая `FD_BCQI`, `FD_PF`, QoS-планировщики).
+*   **Что есть:** Фабрика `SchedulerInterface.create(...)` и метод `schedule(tti, users)`.
 
-Реализация. Метод `run()`:
+### 4.3. Взаимодействие с `BS_MODULE` и `UE_MODULE`
+*   **Что нужно:** Ничего не требуется. Runner использует существующий конструктор `BaseStation(...)`, метод `REG_UE()`, а также `UECollection()` и `ADD_RANDOM_USERS()`. Никаких наследований от ABC не нужно.
 
-1. `spec_as_dict = asdict(spec)`.
-2. Создать `SimulationManager()`.
-3. `sim.configure(**spec_as_dict)`.
-4. `sim.start_simulation()`.
-5. Собрать `SimulationResult` из `sim.get_stats()` и
-   `sim.get_longterm_fairness()`.
+### 4.4. Взаимодействие с RNG (Зона Богдана)
+На данный момент RNG работает через глобальное состояние (`GLOBALS.SEED` и `numpy.random`).
+*   **Сейчас:** `SimulationRunner` принимает `spec.seed` и выставляет `GLOBALS.SEED` перед созданием моделей.
+*   **Задел на будущее:** Когда независимый RNG-модуль будет готов, `SimulationRunner` возьмет на себя роль DI-инжектора. Раннер будет инициализировать RNG и передавать его в модели (BS, UE, Channel, Traffic) при их создании. API и `SimulationSpec` (поле `seed`) при этом не изменятся.
 
-### Секция 5: Bootstrap
+---
 
-Создание `SimulationManager` — единственная строчка, где конкретный
-класс подставляется в реализацию.
+## 5. Конфигурация `SimulationSpec`
 
-Сборкой ядра занимается `SimulationManager.configure()`.
+Для соответствия `TEST_MODULES` и требованиям Ники (выбор QoS), в конфиг добавляются сценарии.
 
-## 9. Ошибки
+### 5.1. Явная граница сценариев (v1)
+*   **`simple`** — Poisson-трафик, `SimpleBuffer`, все UE одного класса.
+*   **`qos`** — Layered Buffer, профили bearers, QCI.
 
-| Ошибка | Условие | Обработка |
-|---|---|---|
-| `ValueError` | Невалидный конфиг (`duration <= 0`, `ues.count <= 0`, ...) | Пропускается из `__post_init__` |
-| `ValueError` | Неизвестный алгоритм | Пропускается из `ISimulationManager.configure` (внутрь — из `IScheduler`) |
-| `Exception` | Ошибка ядра | Пропускается без обёртки |
+### 5.2. Структура конфигурации (Контракт полей)
 
-## 10. Этапы реализации
+`SimulationSpec` должен содержать следующие поля. Конкретная реализация (dataclass) находится в `API_MODULE.py`.
 
-### Этап 1 (неделя 8): Согласование и скелет
+**Общие параметры симуляции:**
+| Поле | Тип | По умолчанию | Описание |
+| :--- | :--- | :--- | :--- |
+| `duration` | `int` | `5000` | Длительность (TTI) |
+| `update_interval` | `int` | `1` | Интервал обновления UE |
+| `mobility_interval`| `int` | `500` | Интервал обновления мобильности |
+| `channel_interval` | `int` | `1` | Интервал обновления SINR |
+| `seed` | `Optional[int]`| `None` | Сид для RNG |
+| `verbose` | `bool` | `False` | Флаг логирования |
+| `scenario` | `str` | `"simple"` | Сценарий (`simple` \| `qos`) |
+| `mobility_model` | `str` | `"RandomWaypoint"`| Модель движения |
 
-- Договориться с наставником о зоне ответственности в
-  `SIMULATION_MANAGER`.
-- Доработать эту спецификацию под ясность планёрки (24.10) — уже
-  сделано в текущей версии.
-- Начать скелет `API_MODULE.py` — конфиги, результат,
-  `ISimulationAPI`, `SimulationAPI` на stub-классах.
-- Тесты валидации конфига (`SimulationSpec`, `UEConfig`).
+**Вложенные конфиги (DTO):**
+| Поле | Тип | Описание |
+| :--- | :--- | :--- |
+| `bs` | `BSConfig` | Параметры базовой станции |
+| `ues` | `UEConfig` | Параметры пользователей |
+| `scheduler` | `SchedulerConfig` | Параметры планировщика |
+| `stats` | `StatsConfig` | Параметры сбора статистики |
+| `traffic` | `TrafficConfig` | Параметры генерации трафика (новое) |
 
-### Этап 2 (неделя 9): `ISimulationManager` и `configure()`
+**Новый вложенный конфиг `TrafficConfig`:**
+| Поле | Тип | По умолчанию | Описание |
+| :--- | :--- | :--- | :--- |
+| `model_type` | `str` | `"Poisson"` | Тип модели (`Poisson`, `OnOff`, `MMPP`) |
+| `packet_rate` | `float` | `5000.0` | Интенсивность пакетов (для `simple`) |
 
-- Создать `ISimulationManager` (ABC).
-- Реализовать `configure(**config)` в `SimulationManager` — сборка
-  ядра из конфига.
-- Реализовать `get_longterm_fairness()`, `get_stats()`.
-- Создать `IBaseStation`, `IUECollection`, `IUserEquipment`.
-- Заменить stub-классы на реальные интерфейсы.
+В CLI эти поля мапятся на флаги. В API они разворачиваются через `asdict()` и передаются в `SimulationRunner`.
 
-### Этап 3 (неделя 10): Интеграция с ядром
+---
 
-- Интерфейсы остальных модулей (`IScheduler`, `IResourceGrid`,
-  `IPacket`, `IMapBorders`).
-- Интеграционный тест `spec → run → result` с реальным ядром.
-- Mock-тесты `ISimulationManager`.
+## 6. Валидация (Разделение контракта)
+
+Согласно п.6 замечаний Кирилла, убираем дублирование и противоречия.
+
+1. **Базовые инварианты (`__post_init__`):**
+   Обеспечивают типизированную конфигурацию. Если `duration <= 0` или `count <= 0` — кидается `ValueError` при создании объекта `SimulationSpec`. Это ошибка программиста.
+2. **Совместимость параметров (`API.validate()`):**
+   Проверяет логическую совместимость (существует ли алгоритм `FD_PF`, валидна ли модель канала, подходит ли сценарий). Возвращает `List[str]` с диагностикой для CLI.
+3. **Запуск (`API.run()`):**
+   Если `validate()` вернул непустой список, `run()` выбрасывает специализированное исключение (например, `SimulationValidationError`) или `ValueError`.
+
+---
+
+## 7. Результат `SimulationResult`
+*   API формирует результат **только из файлов** (CSV/JSON).
+*   Парсинг файлов (`_parse_stats_files`) осуществляется приватными методами API.
+*   **JFI (Jain's Fairness Index)** в перспективе должен читаться из файла, который генерирует StatsManager (после его выноса Сашей).
+
+---
+
+## 8. Единый источник истины (Реестр алгоритмов)
+
+В `API_MODULE.py` **запрещено** хардкодить списки алгоритмов или моделей.
+*   `API.list_algorithms()` делегирует вызов в `Runner.list_algorithms()`.
+*   `Runner.list_algorithms()` делегирует вызов в `SchedulerInterface.available_algorithms()`.
+*   **Задача для Тимура:** Починить `available_algorithms()` в `SCHEDULER.py`.
+
+---
+
+## 9. Структура файлов проекта
+```text
+PyScheduler/
+├── API_MODULE.py           # Твой: API, DTO (Spec/Result), валидация.
+├── ISimulationRunner.py    # Твой: ABC для Раннера.
+├── SIMULATION_RUNNER.py    # Твой: Сборщик (Composition Root).
+├── ISimulationManager.py   # Твой: ABC (только start_simulation) для Саши.
+├── SIMULATION_MANAGER.py   # Сашин: Оркестратор TTI.
+├── SCHEDULER.py            # Тимура: Ядро.
+└── tests/
+    ├── test_api_config.py
+    └── test_api_runner.py
+```
+
+---
+
+## 10. Этапы реализации (Неделя 9)
+
+1.  **Переработка `SimulationSpec`:** Добавить `scenario`, `traffic`, `mobility_model`. - Сделано.
+2.  **Написание `ISimulationRunner` и `SIMULATION_RUNNER`:** Перенос логики из `TEST_MODULES.sim_with_manager()` в методы `_build_*` - Сделано.
+3.  **Рефакторинг `API_MODULE.py`:** Внедрение DI (`runner_factory`), удаление хардкода списков, делегирование в Runner. - Сделано
+4.  **Синхронизация с Сашей:** Договориться, что из `SIMULATION_MANAGER.py` убирается создание `RES_GRID`/`Scheduler` и внедряется получение готовых объектов.
+5.  **Репорт Тимуру:** Запрос на исправление `available_algorithms()`. - Сделано и Исправлено.
+6.  **Интеграционный тест:** `spec -> API -> Runner -> FakeSM -> Result`.
+
+---
 
 ## 11. Критерии готовности
-
-- `ISimulationAPI` (ABC) реализован.
-- `SimulationAPI` реализует `ISimulationAPI`.
-- `API_MODULE.py` импортирует **только `SIMULATION_MANAGER`**.
-- `ISimulationManager` с `configure(**config)`, `start_simulation()`,
-  `get_longterm_fairness()`, `get_stats()` создан и реализован.
-- CLI Ники работает через `ISimulationAPI`.
-- Тесты валидации конфига проходят.
-- Интеграционный тест `spec → run → result` проходит.
-
-## 12. Требуемый MR
-
-- **Ветка:** отдельная от `dev`.
-- **Файлы:**
-  - `PyScheduler/API_MODULE.py` — реализация.
-  - `PyScheduler/API_MODULE_stub.py` — заглушка для CLI (уже есть).
-  - `PyScheduler/tests/test_api_config.py` — тесты валидации.
-  - `api/docs/specs/SPEC-FEAT-API-001.md` — эта спецификация.
-- **Тесты:** валидация конфига + mock `ISimulationManager`.
-- **Ревьюеры:** руководитель (Кирилл), Ника (CLI), наставник
-  (Стаценко А.О.).
-- **Связь:** закрывает `DOC-API-001`.
-
-## 13. Открытые вопросы
-
-1. **Формат `SimulationResult`** — согласовать с Никой (что печатать в
-   CLI, что отдавать в FastAPI).
-2. **`configure(**config)`** — согласовать с наставником: правильный
-   подход и объём работы (перекладывание логики из `TEST_MODULES` в
-   `SimulationManager`).
-3. **Интерфейсы ядра** — донести требования до владельцев:
-   - `IScheduler` — -
-   - `IResourceGrid` — -
-   - `IPacket`, `IMapBorders` — -
-5. **Bootstrap и seed** — Ника уточняет с Богданом (RNG), как seed
-   передаётся через CLI → API → `SimulationManager` → RNG.
+*   `API_MODULE.py` не импортирует ничего, кроме `ISimulationRunner` и стандартной библиотеки.
+*   `SIMULATION_RUNNER.py` умеет собирать сценарии `simple` и `qos`.
+*   `pytest` проходит (валидация + тесты с `FakeRunner`).
+*   Схемы в документации отражают 5-слойную архитектуру (без вызовов через ABC).
