@@ -2,26 +2,27 @@
 API_MODULE.py — прослойка между ядром и внешними интерфейсами (CLI, FastAPI).
 
 Структура:
-  Секция 0: Импорты
-  Секция 1: Конфиги (вход)      — SimulationSpec + вложенные DTO
-  Секция 2: Результат (выход)   — SimulationResult
-  Секция 3: ISimulationAPI (ABC)
-  Секция 4: SimulationAPI (реализация)
-  Секция 5: Парсинг файлов      — временный, до согласования формата
+0: Импорты
+1: Конфиги (вход)      — SimulationSpec + вложенные DTO
+2: Результат (выход)   — SimulationResult
+3: ISimulationAPI (ABC)
+4: SimulationAPI (реализация)
+5: Парсинг файлов      — временный, до согласования формата
 
 Новая архитектура (v2):
     CLI / FastAPI 
         ↓ (SimulationSpec)
-    ISimulationAPI (SimulationAPI)
+    SimulationAPI(ISimulationAPI)
         ↓ (runner.run(spec))
-    ISimulationRunner (SimulationRunner)
+    SimulationRunner(ISimulationRunner)
         ↓ (создает BS, UE, Scheduler и т.д.)
     SimulationManager.start_simulation()
         ↓ (пишет файлы)
     API парсит CSV → SimulationResult
 
-API больше не знает про SimulationManager. Он работает только с ISimulationRunner,
-который внедряется через Dependency Injection (runner_factory) в конструктор.
+# Версия: 1.0.1
+# Дата последнего изменения: 22.11.2026
+# Автор: Кудрявцев Александр
 """
 
 from abc import ABC, abstractmethod
@@ -31,7 +32,7 @@ from typing import Optional, List, Dict, Any, Callable
 from ISimulationRunner import ISimulationRunner
 
 # ==============================================================================
-# СЕКЦИЯ 1. КОНФИГИ (ВХОД)
+# 1. КОНФИГИ (ВХОД)
 # ==============================================================================
 
 @dataclass(slots=True)
@@ -131,7 +132,7 @@ class SimulationSpec:
 
 
 # ==============================================================================
-# СЕКЦИЯ 2. РЕЗУЛЬТАТ (ВЫХОД)
+# 2. РЕЗУЛЬТАТ (ВЫХОД)
 # ==============================================================================
 
 @dataclass(slots=True)
@@ -166,7 +167,7 @@ class SimulationResult:
 
 
 # ==============================================================================
-# СЕКЦИЯ 3. ИНТЕРФЕЙС API
+# 3. ИНТЕРФЕЙС API
 # ==============================================================================
 
 class ISimulationAPI(ABC):
@@ -212,7 +213,7 @@ class ISimulationAPI(ABC):
 
 
 # ==============================================================================
-# СЕКЦИЯ 4. РЕАЛИЗАЦИЯ API
+# 4. РЕАЛИЗАЦИЯ API
 # ==============================================================================
 
 class SimulationAPI(ISimulationAPI):
@@ -229,18 +230,20 @@ class SimulationAPI(ISimulationAPI):
 
 
     def run(self, spec: SimulationSpec) -> SimulationResult:
-        """Запуск симуляции."""
+        """
+        Запуск симуляции.
+        1. Получаем раннер через фабрику
+        2. Раннер собирает ядро, запускает SM и возвращает file_prefix
+        3. API читает файлы и собирает результат
+        """
         errors = self.validate(spec)
         if errors:
             raise ValueError(f"Ошибка валидации конфига: {errors}")
 
-        # 1. Получаем раннер через фабрику
         runner = self._runner_factory()
         
-        # 2. Раннер собирает ядро, запускает SM и возвращает file_prefix
         file_prefix = runner.run(spec)
 
-        # 3. API читает файлы и собирает результат
         csv_path = f"{file_prefix}.csv"
         detailed_csv_path = f"{file_prefix}_detailed.csv"
         metrics = _parse_stats_files(csv_path, detailed_csv_path)
@@ -259,11 +262,10 @@ class SimulationAPI(ISimulationAPI):
 
 
     def validate(self, spec: SimulationSpec) -> List[str]:
-        """Проверка совместимости параметров (логическая валидация)."""
+        """
+        Проверка совместимости параметров (логическая валидация).
+        """
         errors: List[str] = []
-
-        # Базовые инварианты уже проверены в __post_init__, 
-        # здесь только логика совместимости.
 
         if spec.scenario not in self.list_scenarios():
             errors.append(f"Сценарий '{spec.scenario}' не поддерживается API.")
@@ -278,8 +280,11 @@ class SimulationAPI(ISimulationAPI):
 
     
     def get_default_spec(self) -> SimulationSpec:
-        """Возвращает эталонный конфиг для справки и CI."""
-        return SimulationSpec(
+            """
+            Возвращает эталонный конфиг для справки и CI.
+            """
+
+            return SimulationSpec(
             duration=1000,
             seed=42,
             scenario="simple",
@@ -290,27 +295,42 @@ class SimulationAPI(ISimulationAPI):
 
     
     def list_scenarios(self) -> List[str]:
+        """
+        Доступные сценарии симуляции.
+        """
         return self._runner_factory().list_scenarios()
 
 
     def list_algorithms(self) -> List[str]:
+        """
+        Доступные алгоритмы планировщика.
+        """
         return self._runner_factory().list_algorithms()
 
 
     def list_channel_models(self) -> List[str]:
+        """
+        Доступные модели каналов.
+        """
         return self._runner_factory().list_channel_models()
 
 
     def list_traffic_models(self) -> List[str]:
+        """
+        Доступные модели трафика.
+        """
         return self._runner_factory().list_traffic_models()
 
 
     def list_mobility_models(self) -> List[str]:
+        """
+        Доступные модели мобильности.
+        """
         return self._runner_factory().list_mobility_models()
 
 
 # ==============================================================================
-# СЕКЦИЯ 5. ПАРСИНГ ФАЙЛОВ (ВРЕМЕННЫЙ)
+# 5. ПАРСИНГ ФАЙЛОВ (ВРЕМЕННЫЙ)
 # ==============================================================================
 
 def _parse_stats_files(csv_path: str, detailed_csv_path: str) -> Dict[str, float]:
@@ -322,8 +342,8 @@ def _parse_stats_files(csv_path: str, detailed_csv_path: str) -> Dict[str, float
     """
     # TODO: Заменить на реальный парсинг через csv.DictReader
     return {
-        "jain_fairness": 0.95,        # Заглушка для тестов
-        "avg_throughput_kbps": 15000.0, # Заглушка
-        "avg_se": 2.5,                # Заглушка
+        "jain_fairness": 0.95,
+        "avg_throughput_kbps": 15000.0,
+        "avg_se": 2.5,
         "avg_prb_utilization_pct": 85.0,
     }
