@@ -14,3 +14,5 @@ PyScheduler/output.txt
 logs/
 .venv
 test
+*:Zone.Identifier
+*Zone.Identifier*
