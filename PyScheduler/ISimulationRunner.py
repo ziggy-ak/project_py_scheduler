@@ -11,6 +11,9 @@ class ISimulationRunner(ABC):
         ...
 
     @abstractmethod
+    def get_qos_preset(self) -> List[Dict]: ...
+    
+    @abstractmethod
     def list_scenarios(self) -> List[str]: ...
 
     @abstractmethod
