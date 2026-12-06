@@ -23,6 +23,7 @@ API_MODULE.py — прослойка между ядром и внешними �
 # Версия: 1.0.1
 # Дата последнего изменения: 22.11.2026
 # Автор: Кудрявцев Александр
+# Версия Python Kernel: 3.12.9
 """
 
 from abc import ABC, abstractmethod
@@ -83,12 +84,12 @@ class SchedulerConfig:
 
 @dataclass(slots=True)
 class StatsConfig:
-    """Конфигурация статистики."""
     enabled: bool = True
     collect_interval: int = 1
     scheduler_level: str = "basic"
     amc_level: str = "basic"
     pdcch_level: str = "none"
+    qos_level: str = "none" 
     file_prefix: str = "sim_stats"
 
 
@@ -187,6 +188,16 @@ class ISimulationAPI(ABC):
         ...
 
     @abstractmethod
+    def get_default_spec(self, scenario: str = "simple") -> SimulationSpec:
+        """Эталонный конфиг для сценария."""
+        ...
+
+    @abstractmethod
+    def get_qos_preset(self) -> List[Dict[str, Any]]:
+        """Структура bearer-пресета для сценария qos."""
+        ...
+
+    @abstractmethod
     def list_scenarios(self) -> List[str]:
         """Доступные сценарии симуляции."""
         ...
@@ -228,7 +239,6 @@ class SimulationAPI(ISimulationAPI):
         """
         self._runner_factory = runner_factory
 
-
     def run(self, spec: SimulationSpec) -> SimulationResult:
         """
         Запуск симуляции.
@@ -260,7 +270,6 @@ class SimulationAPI(ISimulationAPI):
             detailed_csv_path=detailed_csv_path,
         )
 
-
     def validate(self, spec: SimulationSpec) -> List[str]:
         """
         Проверка совместимости параметров (логическая валидация).
@@ -277,22 +286,36 @@ class SimulationAPI(ISimulationAPI):
             errors.append(f"Модель канала '{spec.bs.ch_model_type}' не найдена.")
 
         return errors
-
     
-    def get_default_spec(self) -> SimulationSpec:
-            """
-            Возвращает эталонный конфиг для справки и CI.
-            """
-
+    def get_default_spec(self, scenario: str = "simple") -> SimulationSpec:
+        """Эталонный конфиг для справки и CI."""
+        if scenario == "simple":
             return SimulationSpec(
-            duration=1000,
-            seed=42,
-            scenario="simple",
-            ues=UEConfig(count=5, ue_class="pedestrian"),
-            traffic=TrafficConfig(model_type="Poisson", packet_rate=1000),
-            scheduler=SchedulerConfig(algorithm="RoundRobin")
-        )
+                duration=1000,
+                seed=42,
+                scenario="simple",
+                ues=UEConfig(count=5, ue_class="pedestrian"),
+                traffic=TrafficConfig(model_type="Poisson", packet_rate=1000),
+                scheduler=SchedulerConfig(algorithm="RoundRobin"),
+            )
+        elif scenario == "qos":
+            return SimulationSpec(
+                duration=1000,
+                seed=42,
+                scenario="qos",
+                bs=BSConfig(use_simple_buffer=False, enable_tdl=True),
+                ues=UEConfig(count=5, ue_class="pedestrian"),
+                traffic=TrafficConfig(model_type="Poisson", packet_rate=1000),
+                scheduler=SchedulerConfig(algorithm="QosAware"),
+                stats=StatsConfig(
+                    scheduler_level="advanced",
+                    qos_level="basic",
+                ),
+            )
+        raise ValueError(f"Неизвестный сценарий '{scenario}'")
 
+    def get_qos_preset(self) -> List[Dict[str, Any]]:
+        return self._runner_factory().get_qos_preset()
     
     def list_scenarios(self) -> List[str]:
         """
@@ -300,13 +323,11 @@ class SimulationAPI(ISimulationAPI):
         """
         return self._runner_factory().list_scenarios()
 
-
     def list_algorithms(self) -> List[str]:
         """
         Доступные алгоритмы планировщика.
         """
         return self._runner_factory().list_algorithms()
-
 
     def list_channel_models(self) -> List[str]:
         """
@@ -314,13 +335,11 @@ class SimulationAPI(ISimulationAPI):
         """
         return self._runner_factory().list_channel_models()
 
-
     def list_traffic_models(self) -> List[str]:
         """
         Доступные модели трафика.
         """
         return self._runner_factory().list_traffic_models()
-
 
     def list_mobility_models(self) -> List[str]:
         """
