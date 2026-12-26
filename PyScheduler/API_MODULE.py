@@ -846,15 +846,16 @@ class SimulationAPI(ISimulationAPI):
 # 5. ПАРСИНГ ФАЙЛОВ
 # ==============================================================================
 
-def _find_exported(exported: List[str], filename: str) -> Optional[str]:
+def _find_exported(exported: List[str], target_path: str) -> Optional[str]:
     """Найти файл среди фактически экспортированных в последнем прогоне.
 
-    Ищем по точному совпадению имени, а не по суффиксу, чтобы не спутать
-    'sim_stats.csv' с чужим 'other_sim_stats.csv'. Файл из списка экспорта
-    гарантированно принадлежит текущему прогону.
+    Поддерживает вложенные префиксы ('nested/run'): сравнивает как полный
+    путь, так и базовое имя файла. Файл из списка экспорта гарантированно
+    принадлежит текущему прогону.
     """
+    target_name = Path(target_path).name
     for path in exported:
-        if Path(path).name == filename:
+        if path == target_path or Path(path).name == target_name:
             return path
     return None
 
