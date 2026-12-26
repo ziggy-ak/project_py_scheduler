@@ -158,6 +158,7 @@ from ISimulationRunner import ISimulationRunner, TRAFFIC_MODEL_PARAMS, SCENARIOS
 # GLOBALS содержит константы стандарта LTE (единый источник правды, #81).
 # Модуль не тянет тяжёлых зависимостей, поэтому изоляция от ядра сохраняется.
 import GLOBALS
+import RNG
 
 # ==============================================================================
 # 1. КОНФИГИ (ВХОД)
@@ -483,10 +484,11 @@ class SimulationSpec:
         if self.seed is not None:
             if isinstance(self.seed, bool) or not isinstance(self.seed, int):
                 raise ValueError(f"seed: ожидалось целое число или None, получено {self.seed!r}")
-            # Диапазон согласован с контрактом np.random.seed: [0, 2**32).
-            if not 0 <= self.seed < 2**32:
+            # Диапазон согласован с контрактом RNG (MRG32k3a): [0, MAX_SEED].
+            if not 0 <= self.seed <= RNG.MAX_SEED:
                 raise ValueError(
-                    f"seed должен быть в диапазоне [0, 2**32), получено {self.seed}"
+                    f"seed должен быть в диапазоне [0, {RNG.MAX_SEED}], "
+                    f"получено {self.seed}"
                 )
         _require_positive_int(self.duration, "Длительность симуляции")
         _require_positive_int(self.update_interval, "Интервал обновления")
